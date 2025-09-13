@@ -1,16 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { useWallet } from '../wallet/WalletContext.jsx';
+import ensService from '../services/ensService'; // Ensure this is imported
 
-/**
- * ENS Manager Component
- * Allows users to manually set and manage their ENS name
- */
 export default function ENSManager() {
   const { account, ensName, ensLoading, refreshEnsNames } = useWallet();
   const [customEnsName, setCustomEnsName] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [saved, setSaved] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null); // New: For validation errors
 
   // Load saved ENS name from localStorage
   useEffect(() => {
@@ -24,77 +22,96 @@ export default function ENSManager() {
 
   const handleSave = async () => {
     if (!customEnsName.trim()) {
-      alert('Please enter an ENS name');
+      setError('Please enter an ENS name');
       return;
     }
 
     setLoading(true);
+    setError(null);
     try {
-      // Validate ENS name format
       if (!isValidEnsName(customEnsName)) {
-        alert('Please enter a valid ENS name (e.g., "myname.eth")');
+        setError('Please enter a valid ENS name (e.g., "myname.eth" or "myname.box")');
         return;
       }
 
-      // Save to localStorage
+      // Check if registered
+      const isRegistered = await ensService.isEnsNameRegistered(customEnsName);
+      if (!isRegistered) {
+        setError('This ENS name is not registered on-chain.');
+        return;
+      }
+      
+      // Verify ownership
+      const isOwned = await ensService.verifyEnsOwnership(customEnsName, account);
+      if (!isOwned) {
+        setError('You do not own this ENS name.');
+        return;
+      }
+
       if (account) {
         localStorage.setItem(`ens_name_${account.toLowerCase()}`, customEnsName);
         setSaved(true);
         setIsEditing(false);
-        
-        // Refresh ENS names throughout the app
         await refreshEnsNames();
-        
-        // Auto-reload the page to update all components
         setTimeout(() => {
           window.location.reload();
         }, 1000);
-        
-        // Show success message
         setTimeout(() => setSaved(false), 3000);
       }
     } catch (error) {
       console.error('Failed to save ENS name:', error);
-      alert('Failed to save ENS name');
+      setError('Failed to save ENS name');
     } finally {
       setLoading(false);
     }
   };
 
-  // Auto-save as user types (with debounce)
+  // Auto-save with debounce
   useEffect(() => {
-    if (!isEditing || !customEnsName.trim()) return;
+    if (!isEditing || !customEnsName.trim() || !account) return;
     
     const timeoutId = setTimeout(async () => {
-      if (isValidEnsName(customEnsName) && account) {
+      if (isValidEnsName(customEnsName)) {
         try {
+          const isRegistered = await ensService.isEnsNameRegistered(customEnsName);
+          if (!isRegistered) {
+            setError('This ENS name is not registered on-chain.');
+            return;
+          }
+          const isOwned = await ensService.verifyEnsOwnership(customEnsName, account);
+          if (!isOwned) {
+            setError('You do not own this ENS name.');
+            return;
+          }
           localStorage.setItem(`ens_name_${account.toLowerCase()}`, customEnsName);
           await refreshEnsNames();
+          setError(null);
         } catch (error) {
           console.warn('Auto-save failed:', error);
+          setError('Failed to validate ENS name');
         }
       }
-    }, 1000); // 1 second debounce
+    }, 1000);
 
     return () => clearTimeout(timeoutId);
   }, [customEnsName, isEditing, account, refreshEnsNames]);
 
   const handleCancel = () => {
-    // Reset to saved value
     if (account) {
       const savedEnsName = localStorage.getItem(`ens_name_${account.toLowerCase()}`);
       setCustomEnsName(savedEnsName || '');
     }
     setIsEditing(false);
+    setError(null);
   };
 
   const handleEdit = () => {
     setIsEditing(true);
+    setError(null);
   };
 
   const isValidEnsName = (name) => {
-    // Basic ENS name validation
-    const ensRegex = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.eth$/i;
+    const ensRegex = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.(eth|box)$/i;
     return ensRegex.test(name);
   };
 
@@ -134,6 +151,10 @@ export default function ENSManager() {
             <span className="source-label">Custom:</span>
             <span className="source-value">{customEnsName || 'Not set'}</span>
           </div>
+          <div className="ens-source">
+            <span className="source-label">In LocalStorage:</span>
+            <span className="source-value">{ensService.isEnsNameInLocalStorage(customEnsName) ? 'Yes' : 'No'}</span>
+          </div>
         </div>
       </div>
 
@@ -148,10 +169,7 @@ export default function ENSManager() {
                 localStorage.removeItem(`ens_name_${account.toLowerCase()}`);
                 setCustomEnsName('');
                 setSaved(true);
-                
-                // Refresh ENS names throughout the app
                 await refreshEnsNames();
-                
                 setTimeout(() => setSaved(false), 3000);
               }}
               className="clear-button"
@@ -168,12 +186,17 @@ export default function ENSManager() {
               type="text"
               value={customEnsName}
               onChange={(e) => setCustomEnsName(e.target.value)}
-              placeholder="Enter your ENS name (e.g., myname.eth)"
+              placeholder="Enter your ENS name (e.g., myname.eth or myname.box)"
               className="ens-input"
             />
             <small className="form-help">
               Enter your ENS name to display it instead of your address throughout the app
             </small>
+            {error && (
+              <div className="error-message" style={{ color: 'red', marginTop: '8px' }}>
+                {error}
+              </div>
+            )}
           </div>
           
           <div className="form-actions">

@@ -1,9 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import ensService from '../services/ensService'; // Ensure this is imported
 
-/**
- * ENS Connection Modal
- * Shows when user connects wallet to ask for ENS name first
- */
 export default function ENSConnectionModal({ 
   isOpen, 
   onClose, 
@@ -13,6 +10,7 @@ export default function ENSConnectionModal({
   const [ensName, setEnsName] = useState('');
   const [loading, setLoading] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState(null); // New: For validation errors
 
   // Load existing ENS name if available
   useEffect(() => {
@@ -24,26 +22,39 @@ export default function ENSConnectionModal({
     }
   }, [account, isOpen]);
 
-  // Auto-save as user types (with debounce)
+  // Auto-save with debounce and validation
   useEffect(() => {
     if (!isOpen || !ensName.trim() || !account) return;
     
-    const timeoutId = setTimeout(() => {
+    const timeoutId = setTimeout(async () => {
       if (isValidEnsName(ensName)) {
         try {
+          // Check if registered
+          const isRegistered = await ensService.isEnsNameRegistered(ensName);
+          if (!isRegistered) {
+            setError('This ENS name is not registered on-chain.');
+            return;
+          }
+          // Verify ownership
+          const isOwned = await ensService.verifyEnsOwnership(ensName, account);
+          if (!isOwned) {
+            setError('You do not own this ENS name.');
+            return;
+          }
           localStorage.setItem(`ens_name_${account.toLowerCase()}`, ensName);
+          setError(null);
         } catch (error) {
-          console.warn('Auto-save failed:', error);
+          console.warn('Auto-save validation failed:', error);
+          setError('Failed to validate ENS name.');
         }
       }
-    }, 500); // 0.5 second debounce for faster response
+    }, 500);
 
     return () => clearTimeout(timeoutId);
   }, [ensName, isOpen, account]);
 
   const isValidEnsName = (name) => {
-    // Basic ENS name validation
-    const ensRegex = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.eth$/i;
+    const ensRegex = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.(eth|box)$/i;
     return ensRegex.test(name);
   };
 
@@ -51,35 +62,48 @@ export default function ENSConnectionModal({
     if (!account) return;
 
     setLoading(true);
+    setError(null);
     try {
-      // Save ENS name if provided
       if (ensName.trim()) {
         if (!isValidEnsName(ensName)) {
-          alert('Please enter a valid ENS name (e.g., "myname.eth")');
+          setError('Please enter a valid ENS name (e.g., "myname.eth" or "myname.box")');
+          return;
+        }
+        
+        // Check if registered
+        const isRegistered = await ensService.isEnsNameRegistered(ensName.trim());
+        if (!isRegistered) {
+          setError('This ENS name is not registered on-chain.');
+          return;
+        }
+        
+        // Verify ownership
+        const isOwned = await ensService.verifyEnsOwnership(ensName.trim(), account);
+        if (!isOwned) {
+          setError('You do not own this ENS name (it resolves to a different address).');
           return;
         }
         
         localStorage.setItem(`ens_name_${account.toLowerCase()}`, ensName.trim());
         setSaved(true);
         
-        // Show success message briefly
         setTimeout(() => {
           setSaved(false);
           onProceed();
         }, 1000);
       } else {
-        // Proceed without ENS name
         onProceed();
       }
     } catch (error) {
       console.error('Failed to save ENS name:', error);
-      alert('Failed to save ENS name');
+      setError('Failed to save ENS name');
     } finally {
       setLoading(false);
     }
   };
 
   const handleSkip = () => {
+    setError(null);
     onProceed();
   };
 
@@ -115,6 +139,11 @@ export default function ENSConnectionModal({
             <small className="input-help">
               This will be your display name throughout the app. You can change it later in your account settings.
             </small>
+            {error && (
+              <div className="error-message" style={{ color: 'red', marginTop: '8px' }}>
+                {error}
+              </div>
+            )}
           </div>
 
           <div className="ens-preview">
@@ -135,9 +164,9 @@ export default function ENSConnectionModal({
             </div>
             <div className="preview-note">
               {ensName.trim() && isValidEnsName(ensName) ? (
-                <span className="valid-ens">✅ Valid ENS name</span>
+                <span className="valid-ens">✅ Valid ENS name format</span>
               ) : ensName.trim() ? (
-                <span className="invalid-ens">⚠️ Invalid format (e.g., "myname.eth")</span>
+                <span className="invalid-ens">⚠️ Invalid format (e.g., "myname.eth" or "myname.box")</span>
               ) : (
                 <span className="no-ens">ℹ️ Will show truncated address</span>
               )}

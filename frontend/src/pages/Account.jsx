@@ -1,7 +1,12 @@
-import { useState, useEffect } from 'react'
+import React, { useState, useEffect } from 'react'
 import { useWallet } from '../wallet/WalletContext.jsx'
 import ENSAddress from '../components/ENSAddress.jsx'
 import ENSManager from '../components/ENSManager.jsx'
+import { Card, Input } from '@ensdomains/thorin'
+import { useDebounce } from 'usehooks-ts'
+import { useEnsAddress } from 'wagmi'
+import { isAddress } from 'ethers'
+import ensService from '../services/ensService'
 
 export default function Account() {
   const { account, connectWallet, ensName, ensLoading, formatAddress } = useWallet()
@@ -12,6 +17,10 @@ export default function Account() {
   const [tokenBalance, setTokenBalance] = useState(0)
   const [badgeCount, setBadgeCount] = useState(0)
   const [loading, setLoading] = useState(false)
+  const [searchTerm, setSearchTerm] = useState('')
+  const [searchResult, setSearchResult] = useState(null)
+  const [searchError, setSearchError] = useState(null)
+  const debouncedSearchTerm = useDebounce(searchTerm, 500)
 
   useEffect(() => {
     if (account) {
@@ -55,11 +64,99 @@ export default function Account() {
     }
   }
 
+  const isPotentialEnsName = debouncedSearchTerm.includes('.') && /\.(eth|box)$/i.test(debouncedSearchTerm)
+  const { data: ensAddress, isLoading: ensAddressLoading } = useEnsAddress({
+    name: isPotentialEnsName ? debouncedSearchTerm.toLowerCase() : undefined,
+    chainId: 1,
+    enabled: isPotentialEnsName,
+  })
+
+  const handleSearch = async () => {
+    if (!searchTerm.trim()) return
+    setSearchError(null)
+    setSearchResult(null)
+
+    try {
+      const isValidEns = isPotentialEnsName && ensService.isValidEnsName(debouncedSearchTerm)
+      if (isPotentialEnsName && !isValidEns) {
+        setSearchError('Invalid ENS name format (e.g., "name.eth" or "name.box")')
+        return
+      }
+
+      const resolvedAddress = isAddress(debouncedSearchTerm)
+        ? debouncedSearchTerm
+        : await ensService.getAddress(debouncedSearchTerm)
+
+      if (resolvedAddress) {
+        const isRegistered = await ensService.isEnsNameRegistered(debouncedSearchTerm)
+        const isInLocalStorage = ensService.isEnsNameInLocalStorage(debouncedSearchTerm)
+        setSearchResult({
+          ensName: isPotentialEnsName ? debouncedSearchTerm : null,
+          address: resolvedAddress,
+          isRegistered,
+          isInLocalStorage,
+        })
+      } else {
+        setSearchError('No address found for this ENS name')
+      }
+    } catch (err) {
+      setSearchError(err.message || 'Failed to resolve ENS name')
+    }
+  }
+
+  const handleKeyPress = (e) => {
+    if (e.key === 'Enter') {
+      handleSearch()
+    }
+  }
+
   const totalDonated = myDonations.reduce((sum, d) => sum + parseFloat(d.amount), 0)
   const totalTokens = myDonations.reduce((sum, d) => sum + (d.tokens || 0), 0)
 
   return (
     <div>
+      <div className="card" style={{ marginBottom: '20px' }}>
+        <h3>Search ENS or Address</h3>
+        <Card className="search-input-group">
+          <Input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            onKeyPress={handleKeyPress}
+            placeholder="Search by ENS name (e.g., vitalik.eth) or address"
+            className="search-input"
+          />
+          <button
+            onClick={handleSearch}
+            disabled={ensAddressLoading || !searchTerm.trim()}
+            className="search-button"
+          >
+            {ensAddressLoading ? '⏳' : '🔍'}
+          </button>
+        </Card>
+        {searchError && (
+          <div className="error-message" style={{ color: 'red', marginTop: '8px' }}>
+            {searchError}
+          </div>
+        )}
+        {searchResult && (
+          <div className="search-result" style={{ marginTop: '16px' }}>
+            <ENSAddress
+              address={searchResult.address}
+              showAvatar={true}
+              copyable={true}
+            />
+            {searchResult.ensName && (
+              <div style={{ fontSize: '14px', marginTop: '8px' }}>
+                <p>Resolved Address: {searchResult.address}</p>
+                <p>Is Registered On-Chain: {searchResult.isRegistered ? 'Yes' : 'No'}</p>
+                <p>Exists in LocalStorage: {searchResult.isInLocalStorage ? 'Yes' : 'No'}</p>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className="page-hero">
         <div className="pill">👤 My Profile</div>
         <h2 style={{ margin: '6px 0 10px' }}>Account & Donations</h2>
